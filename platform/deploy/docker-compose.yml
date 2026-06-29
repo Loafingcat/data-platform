@@ -4,6 +4,8 @@ name: industrial-timeseries-platform
 # Airflow / Prometheus / Grafana는 S6, S8에서 추가한다 (ADR-0001 참고).
 # S1: simulator 서비스 추가 — Modbus TCP로 설비 시계열을 노출 (ADR-0004).
 # S2: collector 서비스 추가 — Java/Spring Boot, Modbus를 폴링해 Kafka로 적재 (ADR-0005).
+# S3: timescaledb에 readings 하이퍼테이블 마이그레이션 마운트, streaming 서비스 추가
+#     — Spark Structured Streaming이 Kafka readings.raw를 TimescaleDB로 업서트 (ADR-0006).
 
 networks:
   platform-net:
@@ -14,6 +16,7 @@ volumes:
   kafka-data:
   minio-data:
   mongodb-data:
+  streaming-checkpoints:
 
 services:
   timescaledb:
@@ -28,6 +31,7 @@ services:
       - "${TIMESCALEDB_PORT:-5432}:5432"
     volumes:
       - timescaledb-data:/var/lib/postgresql/data
+      - ../storage/sql:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${TIMESCALEDB_USER:-platform} -d ${TIMESCALEDB_DB:-platform}"]
       interval: 10s
@@ -140,6 +144,35 @@ services:
       kafka:
         condition: service_healthy
       simulator:
+        condition: service_healthy
+    networks:
+      - platform-net
+
+  streaming:
+    build:
+      context: ..
+      dockerfile: streaming/Dockerfile
+    container_name: platform-streaming
+    restart: unless-stopped
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: readings.raw
+      TIMESCALEDB_HOST: timescaledb
+      TIMESCALEDB_PORT: "5432"
+      TIMESCALEDB_DB: ${TIMESCALEDB_DB:-platform}
+      TIMESCALEDB_USER: ${TIMESCALEDB_USER:-platform}
+      TIMESCALEDB_PASSWORD: ${TIMESCALEDB_PASSWORD:-platform}
+      CHECKPOINT_LOCATION: /data/checkpoints/kafka_to_timescaledb
+      TRIGGER_INTERVAL_SECONDS: "2"
+      # DB 커밋 후 체크포인트 갱신 전에 일부러 머무는 시간 — S10/복구 테스트에서 "커밋은 됐는데
+      # 오프셋은 아직 안 올라간" 상태를 안정적으로 재현하기 위한 의도적 지연 (ADR-0006).
+      BATCH_ARTIFICIAL_DELAY_SECONDS: "2"
+    volumes:
+      - streaming-checkpoints:/data/checkpoints
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
         condition: service_healthy
     networks:
       - platform-net

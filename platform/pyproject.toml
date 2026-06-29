@@ -5,13 +5,13 @@ requires-python = ">=3.11"
 dependencies = []
 
 [tool.uv.workspace]
-members = ["contracts", "simulator"]
+members = ["contracts", "simulator", "streaming"]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "kafka-python>=2.0"]
 
 [tool.uv.sources]
 platform-contracts = { workspace = true }
 
 [tool.pytest.ini_options]
-testpaths = ["contracts/tests", "simulator/tests"]
+testpaths = ["contracts/tests", "simulator/tests", "streaming/tests"]

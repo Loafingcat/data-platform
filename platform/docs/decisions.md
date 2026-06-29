@@ -113,7 +113,36 @@ Docker를 못 찾으면 `Assumptions.assumeTrue(false, ...)`로 **테스트를 s
 `docker compose up -d kafka`로 띄운 진짜 브로커에 대해 `ManualVerificationAgainstComposeKafkaTest`
 (기본 `@Disabled`)를 한 번 수동으로 켜서 통과 확인했다 — ModbusPoller 로직 자체는 정상.
 
+## ADR-0006: S3 실시간 적재는 Spark Structured Streaming + JDBC upsert
+
+- **날짜:** 2026-06-29
+- **배경:** CLAUDE.md 1절이 실시간 처리로 "Spark Structured Streaming(또는 Flink)"를 열어뒀고,
+  3절은 사용자가 Kafka/Spark/Airflow를 접해본 적 있다고 명시한다.
+- **결정:** Flink 대신 Spark Structured Streaming을 쓴다. 로컬 `local[*]` 모드로 별도
+  클러스터 없이 컨테이너 하나로 돌리고, `readings.raw` 토픽을 읽어 `foreachBatch`로
+  TimescaleDB에 적재한다. Spark의 JDBC writer는 upsert를 지원하지 않으므로,
+  `foreachPartition` 안에서 psycopg2로 `INSERT ... ON CONFLICT (event_time, asset_id, metric)
+  DO UPDATE`를 직접 실행한다(파티션 단위로 분산 — 드라이버로 전체 배치를 collect하지 않음,
+  절대 규칙 6 대용량 가정).
+- **업서트 키와 충돌 정책:** `(event_time, asset_id, metric)` UNIQUE. 충돌 시 `value`/`unit`/
+  `quality`는 최신 값으로 갱신하지만 **`ingest_time`은 갱신하지 않는다** — 같은 레코드가
+  재처리(at-least-once 재전달)돼도 "최초 수집 시각"이 보존되어야 지연 분석(나중 단계)이
+  의미를 가진다.
+- **오프셋 커밋 시점:** Spark는 Kafka 컨슈머 그룹 커밋이 아니라 체크포인트 디렉터리에 오프셋을
+  저장한다. 이 커밋은 **`foreachBatch`가 성공적으로 반환된 뒤**(= TimescaleDB 쓰기가 끝난 뒤)
+  일어난다. 그래서: 쓰기 중간에 프로세스가 죽으면 체크포인트가 갱신되지 않은 상태로 남고,
+  재시작 시 Spark가 같은 오프셋 구간을 다시 읽어 같은 배치를 재처리한다 — 멱등 업서트라
+  중복 없이 안전하게 끝난다(유실 0 + 멱등의 핵심 메커니즘). 반대로 "쓰기 전에 커밋"하는
+  설계였다면, 커밋 후 쓰기 실패 시 그 구간은 영구히 유실된다 — 그래서 순서를 반드시
+  "쓰기 → 커밋"으로 둔다.
+- **청크/압축 정책:** `platform/storage/sql/001_create_readings_hypertable.sql`에 구현·문서화.
+  청크 1일, 7일 지난 청크부터 압축(segmentby=asset_id,metric).
+- **트레이드오프:** Flink의 분산 스냅샷이 더 정교한 정확성 보장을 주지만, 이 프로젝트 규모에서는
+  Spark의 micro-batch + 체크포인트 모델이 "오프셋 커밋 시점"을 면접에서 설명하기 더 쉽고,
+  로컬 운영 비용도 더 낮다.
+
 ## 미결 항목 (다음 단계에서 결정 필요)
 
 - **S1 (해결됨):** 샘플링 주기 1초, Asset/Metric 구성, 이상치/결측 비율 — ADR-0004에 기록.
 - **S2 (해결됨):** 수집기 언어(Java), 계약 공유 방식(JSON) — 위 ADR-0005에 기록.
+- **S3 (해결됨):** 스트리밍 엔진(Spark), 업서트 키/정책, 청크/압축 정책 — 위 ADR-0006에 기록.

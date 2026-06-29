@@ -1,0 +1,40 @@
+# Industrial Timeseries Data Platform
+
+> 산업 시계열 데이터를 수집부터 저장·쿼리까지, 실시간과 배치 양쪽으로 안정적으로 흐르게 만든다.
+
+작성 중 (S0: 부트스트랩 완료). 전체 아키텍처, 벤치마크, 장애 시나리오 결과는 S11에서 완성한다.
+
+## 현재 상태
+
+- [x] S0. 부트스트랩 — 모노레포 구조, docker-compose 핵심 데이터 계층, Makefile
+- [ ] S1. 센서 시뮬레이터 + 데이터 계약
+- [ ] S2~S11 — `platform/docs/decisions.md` 및 `CLAUDE.md` 참고
+
+## 실행
+
+```bash
+cp platform/deploy/.env.example platform/deploy/.env   # 필요 시 값 수정
+make up      # 핵심 스택 기동 (TimescaleDB, Kafka, MinIO, MongoDB)
+make ps      # 헬스체크 상태 확인
+make down    # 종료
+```
+
+## 구조
+
+```
+platform/
+ ├─ simulator/        센서 데이터 생성기 (S1)
+ ├─ collector/         수집기 + 스키마 검증 + dead-letter (S2)
+ ├─ streaming/         Kafka 컨슈머, 실시간 적재 (S3)
+ ├─ batch/             Lakehouse 배치 파이프라인 (S5)
+ ├─ storage/           TimescaleDB/Parquet/MinIO 레이아웃
+ ├─ orchestration/     Airflow DAGs (S6)
+ ├─ api/               FastAPI 조회 API (S7)
+ ├─ monitoring/        Prometheus/Grafana (S8)
+ ├─ deploy/            docker-compose, Dockerfile, k8s
+ ├─ contracts/         데이터 계약 패키지
+ ├─ tests/             통합 테스트
+ └─ docs/              decisions.md(ADR), benchmarks/
+```
+
+설계 원칙과 절대 규칙은 [CLAUDE.md](CLAUDE.md) 참고.

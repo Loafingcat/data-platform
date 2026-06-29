@@ -1,0 +1,22 @@
+# env / secrets
+platform/deploy/.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Java
+.gradle/
+build/
+
+# data
+*.parquet
+platform/**/data/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

@@ -3,6 +3,7 @@ name: industrial-timeseries-platform
 # S0 범위: 핵심 데이터 계층(TimescaleDB / Kafka / MinIO / MongoDB)만 기동.
 # Airflow / Prometheus / Grafana는 S6, S8에서 추가한다 (ADR-0001 참고).
 # S1: simulator 서비스 추가 — Modbus TCP로 설비 시계열을 노출 (ADR-0004).
+# S2: collector 서비스 추가 — Java/Spring Boot, Modbus를 폴링해 Kafka로 적재 (ADR-0005).
 
 networks:
   platform-net:
@@ -122,5 +123,23 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+    networks:
+      - platform-net
+
+  collector:
+    build:
+      context: ..
+      dockerfile: collector/Dockerfile
+    container_name: platform-collector
+    restart: unless-stopped
+    environment:
+      MODBUS_HOST: simulator
+      MODBUS_PORT: "502"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      simulator:
+        condition: service_healthy
     networks:
       - platform-net

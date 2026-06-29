@@ -1,0 +1,7 @@
+[
+  { "asset_id": "power-meter-01", "asset_type": "power_meter", "unit_id": 1, "metrics": ["voltage", "current", "power"] },
+  { "asset_id": "power-meter-02", "asset_type": "power_meter", "unit_id": 2, "metrics": ["voltage", "current", "power"] },
+  { "asset_id": "motor-01", "asset_type": "motor", "unit_id": 3, "metrics": ["rpm", "temperature", "vibration"] },
+  { "asset_id": "motor-02", "asset_type": "motor", "unit_id": 4, "metrics": ["rpm", "temperature", "vibration"] },
+  { "asset_id": "conveyor-01", "asset_type": "conveyor", "unit_id": 5, "metrics": ["speed", "load", "temperature"] }
+]

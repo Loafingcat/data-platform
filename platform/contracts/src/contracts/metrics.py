@@ -1,4 +1,6 @@
+import json
 from dataclasses import dataclass
+from importlib import resources
 
 from contracts.units import Unit
 
@@ -40,20 +42,25 @@ class MetricSpec:
         return raw / self.scale
 
 
-METRIC_REGISTRY: dict[str, MetricSpec] = {
-    "voltage": MetricSpec("voltage", Unit.VOLT, scale=10, value_range=(180.0, 260.0)),
-    "current": MetricSpec("current", Unit.AMPERE, scale=100, value_range=(0.0, 40.0)),
-    "power": MetricSpec("power", Unit.KILOWATT, scale=100, value_range=(0.0, 15.0)),
-    "rpm": MetricSpec("rpm", Unit.RPM, scale=1, value_range=(0.0, 3600.0)),
-    # holding register는 16비트 unsigned(0~65535)라 음수를 표현할 수 없다. 실외 기온 센서가
-    # 아니라 가동 중인 설비(모터/컨베이어) 내부 온도이므로 0°C 미만은 현실적으로 일어나지 않아
-    # 계약 자체에서 하한을 0으로 둔다 — 이 제약이 곧 레지스터 폭(16비트)이 설계에 영향을 준 사례다.
-    "temperature": MetricSpec(
-        "temperature", Unit.CELSIUS, scale=10, value_range=(0.0, 120.0)
-    ),
-    "vibration": MetricSpec(
-        "vibration", Unit.MM_PER_S, scale=100, value_range=(0.0, 25.0)
-    ),
-    "speed": MetricSpec("speed", Unit.M_PER_S, scale=100, value_range=(0.0, 5.0)),
-    "load": MetricSpec("load", Unit.PERCENT, scale=10, value_range=(0.0, 100.0)),
-}
+def _load_metric_registry() -> dict[str, MetricSpec]:
+    """contracts/schema/metrics.json이 유일한 원본(single source of truth)이다.
+
+    Java 수집기(S2)도 같은 파일을 빌드 시점에 복사해 읽는다 — 두 언어가 계약을
+    각자 손으로 다시 정의하면 드리프트가 생기므로, 둘 다 이 JSON에서 로드한다.
+    holding register는 16비트 unsigned(0~65535)라 음수를 표현할 수 없다. temperature의
+    하한이 0인 것은 실외 기온이 아니라 가동 중인 설비 내부 온도라 현실적으로도 타당하다 —
+    이 제약이 레지스터 폭(16비트)이 계약 설계에 영향을 준 사례다.
+    """
+    raw = json.loads(resources.files("contracts.schema").joinpath("metrics.json").read_text())
+    return {
+        name: MetricSpec(
+            name=name,
+            unit=Unit(spec["unit"]),
+            scale=spec["scale"],
+            value_range=tuple(spec["value_range"]),
+        )
+        for name, spec in raw.items()
+    }
+
+
+METRIC_REGISTRY: dict[str, MetricSpec] = _load_metric_registry()

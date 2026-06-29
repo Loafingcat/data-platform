@@ -1,0 +1,10 @@
+{
+  "voltage": { "unit": "V", "scale": 10, "value_range": [180.0, 260.0] },
+  "current": { "unit": "A", "scale": 100, "value_range": [0.0, 40.0] },
+  "power": { "unit": "kW", "scale": 100, "value_range": [0.0, 15.0] },
+  "rpm": { "unit": "rpm", "scale": 1, "value_range": [0.0, 3600.0] },
+  "temperature": { "unit": "degC", "scale": 10, "value_range": [0.0, 120.0] },
+  "vibration": { "unit": "mm/s", "scale": 100, "value_range": [0.0, 25.0] },
+  "speed": { "unit": "m/s", "scale": 100, "value_range": [0.0, 5.0] },
+  "load": { "unit": "%", "scale": 10, "value_range": [0.0, 100.0] }
+}

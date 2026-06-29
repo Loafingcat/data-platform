@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: collector
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9094}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # 절대 규칙 1(유실 방지): 모든 in-sync replica의 ack을 받아야 전송 성공으로 간주.
+      acks: all
+
+collector:
+  modbus:
+    host: ${MODBUS_HOST:localhost}
+    port: ${MODBUS_PORT:5020}
+  poll-interval-ms: ${COLLECTOR_POLL_INTERVAL_MS:1000}
+
+logging:
+  level:
+    com.platform.collector: INFO

@@ -58,7 +58,62 @@
 - **이상치/결측 비율:** 이상치 0.5%, 결측 1% — 산업 센서의 일반적인 노이즈 수준을 모사하고,
   이후 단계(S8 데이터 품질 체크)에서 검증할 재료가 되도록 한다.
 
+## ADR-0005: S2 수집기는 Java + Spring Boot, 데이터 계약은 JSON 아티팩트로 공유
+
+- **날짜:** 2026-06-29
+- **배경:** 가상 채용공고가 Python+Java를 함께 요구한다. 지금까지(S0~S1) 전부 Python(contracts,
+  simulator)이었고, CLAUDE.md ROADMAP도 S2를 "Java를 쓴다면 가장 자연스러운 자리(고성능 수집 +
+  JPA 불필요한 단순 적재)"로 명시했다.
+- **결정:** 수집기는 Java 17 + Spring Boot로 구현한다. Modbus TCP 클라이언트는 j2mod, Kafka
+  프로듀서는 spring-kafka, 빌드는 Gradle Groovy DSL(CLAUDE.md 고정 스택).
+- **데이터 계약 공유:** `contracts/src/contracts/schema/{metrics,assets}.json`을 유일한 원본으로
+  못 박았다. Python의 `metrics.py`/`assets.py`를 하드코딩 dict 대신 이 JSON을 `importlib.resources`로
+  로드하도록 리팩터링했고(S1 코드 변경, 동작은 동일 — 21개 기존 테스트로 회귀 확인), Java 수집기는
+  Gradle `copyContractSchema` 태스크로 같은 파일을 빌드 시점에 `src/main/resources/contracts/`에
+  복사해 Jackson으로 읽는다. 계약을 두 언어에서 손으로 따로 정의하면 드리프트가 생기므로,
+  "한 곳만 고치면 둘 다 바뀐다"를 보장하는 게 목적.
+- **트레이드오프:** JSON은 Avro/Protobuf 같은 강한 타입의 스키마 진화 도구보다 약하지만(스키마
+  레지스트리도 CLAUDE.md 고정 스택에 없음), 지금 규모에서는 충분하고 두 언어 모두 표준 라이브러리
+  수준으로 다루기 쉽다.
+- **dead-letter 저장 위치:** Kafka의 별도 토픽(`readings.dead-letter`)만 사용한다. MongoDB는
+  S0부터 띄워뒀지만, dead-letter를 영구 저장/조회하는 건 S8(모니터링·데이터 품질)의 범위로 미룬다 —
+  지금 단계의 핵심은 "버리지 않고 격리 + 카운트"이고 Kafka 토픽 자체가 그 격리 저장소 역할을 한다.
+
+## 운영 노트: uv 빌드 캐시와 로컬 path 의존성
+
+`uv sync`는 워크스페이스 멤버(contracts, simulator)를 **non-editable**로 설치한다(한글이 포함된
+사용자 경로에서 editable install의 `.pth` 파일을 Python `site` 모듈이 cp949로 잘못 디코딩해
+venv가 깨지는 환경 문제 때문 — ADR로 기록할 만한 변경은 아니지만 반복적으로 부딪혀서 남긴다).
+부작용: non-editable 설치는 매번 wheel을 새로 빌드/캐싱하는데, `rm -rf .venv && uv sync`만으로는
+**uv의 전역 빌드 캐시가 갱신되지 않아 소스 수정이 무시되는 경우가 있었다**(예: contracts 소스를
+고쳤는데 설치된 패키지는 옛 코드를 그대로 담고 있었음). 안전한 갱신 절차:
+
+```bash
+uv cache clean platform-contracts   # 또는 platform-simulator
+rm -rf .venv
+uv sync --all-packages --no-editable
+```
+
+## 운영 노트: 이 머신의 Docker Desktop에서 Testcontainers(Java) 동작 안 함
+
+`collector`의 `ModbusPollerIntegrationTest`(Testcontainers로 실제 Kafka 브로커를 띄우는 테스트)가
+이 Windows 머신에서는 Docker 환경을 찾지 못해 즉시 실패한다. 원인은 docker-java(Testcontainers가
+내부적으로 쓰는 Docker API 클라이언트)가 Windows named pipe(`\\.\pipe\docker_engine`)로 보낸
+요청에 Docker Desktop 4.74가 빈 `Info` 객체(필드 전부 공백/0)를 HTTP 400으로 응답하는 것 —
+`docker info`(Go 클라이언트)나 `docker compose`는 같은 머신에서 완전히 정상 동작하므로, Docker
+자체의 문제가 아니라 **docker-java 클라이언트와 이 Docker Desktop 버전의 named-pipe 프로토콜
+호환성 문제**다. `DOCKER_HOST`를 활성 컨텍스트의 파이프(`npipe:////./pipe/dockerDesktopLinuxEngine`)로
+바꿔봐도 동일하게 실패해, Gradle 테스트 워커까지 환경변수가 전달되는지와 무관한 문제로 보인다.
+Linux 기반 CI(GitHub Actions)에서는 재현되지 않을 것으로 예상한다(표준 Unix 소켓 경로를 쓰므로).
+
+**대응:** `ModbusPollerIntegrationTest`는 `@Testcontainers`/`@Container`의 자동 생명주기 대신
+`@BeforeAll`에서 `DockerClientFactory.instance().isDockerAvailable()`로 먼저 확인하고,
+Docker를 못 찾으면 `Assumptions.assumeTrue(false, ...)`로 **테스트를 skip 처리**한다(빌드를
+막지 않음, CLAUDE.md "테스트가 녹색이어야 한다" 규칙을 이 환경에서도 지킬 수 있게). 실제 검증은
+`docker compose up -d kafka`로 띄운 진짜 브로커에 대해 `ManualVerificationAgainstComposeKafkaTest`
+(기본 `@Disabled`)를 한 번 수동으로 켜서 통과 확인했다 — ModbusPoller 로직 자체는 정상.
+
 ## 미결 항목 (다음 단계에서 결정 필요)
 
-- **S2:** 수집기 언어 선택 (Python vs Java/Spring Boot) — 사용자 승인 후 ADR-0005로 기록.
-- **S1 (해결됨):** 샘플링 주기 1초, Asset/Metric 구성, 이상치/결측 비율 — 위 ADR-0004에 기록.
+- **S1 (해결됨):** 샘플링 주기 1초, Asset/Metric 구성, 이상치/결측 비율 — ADR-0004에 기록.
+- **S2 (해결됨):** 수집기 언어(Java), 계약 공유 방식(JSON) — 위 ADR-0005에 기록.

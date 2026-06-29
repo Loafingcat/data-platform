@@ -5,7 +5,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [tool.uv.workspace]
-members = ["contracts", "simulator", "streaming"]
+members = ["contracts", "simulator", "streaming", "storage"]
 
 [dependency-groups]
 dev = ["pytest>=8", "kafka-python>=2.0"]

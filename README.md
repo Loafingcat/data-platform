@@ -2,15 +2,16 @@
 
 > 산업 시계열 데이터를 수집부터 저장·쿼리까지, 실시간과 배치 양쪽으로 안정적으로 흐르게 만든다.
 
-작성 중 (S3: 실시간 적재 → TimescaleDB 완료). 전체 아키텍처, 벤치마크, 장애 시나리오 결과는 S11에서 완성한다.
+작성 중 (S4: 합성 대량 데이터 + 쿼리 성능 측정 완료). 전체 아키텍처, 장애 시나리오 결과는 S11에서 완성한다.
 
 ## 현재 상태
 
 - [x] S0. 부트스트랩 — 모노레포 구조, docker-compose 핵심 데이터 계층, Makefile
-- [x] S1. 센서 시뮬레이터 + 데이터 계약 — Modbus TCP, 5 Asset/9 Metric, pydantic 데이터 계약
+- [x] S1. 센서 시뮬레이터 + 데이터 계약 — Modbus TCP, 5 Asset/15 (asset,metric) 스트림, pydantic 데이터 계약
 - [x] S2. 수집기 + 스키마 검증 + dead-letter — Java/Spring Boot, j2mod, Kafka(readings.raw/dead-letter)
 - [x] S3. 실시간 적재 → TimescaleDB — Spark Structured Streaming, 업서트 멱등성, 강제 kill·재시작 복구 증명
-- [ ] S4~S11 — `platform/docs/decisions.md` 및 `CLAUDE.md` 참고
+- [x] S4. 합성 대량 데이터 + 쿼리 성능 측정 — 907만 건 백필, 연속집계(~10.8배), 인덱스 효과 EXPLAIN 분석
+- [ ] S5~S11 — `platform/docs/decisions.md` 및 `CLAUDE.md` 참고
 
 ## 실행
 
@@ -27,6 +28,9 @@ Java collector만 따로 빌드/테스트: `cd platform/collector && ./gradlew b
 **참고**: `readings` 하이퍼테이블은 timescaledb 컨테이너 최초(빈 볼륨) 기동 시에만 자동
 생성된다. 기존 볼륨이 있다면 `docker volume rm industrial-timeseries-platform_timescaledb-data`
 로 초기화해야 마이그레이션이 적용된다.
+
+쿼리 성능 벤치마크(대량 백필 + 연속집계/인덱스 전후 비교)는
+[platform/docs/benchmarks/s4_query_performance.md](platform/docs/benchmarks/s4_query_performance.md) 참고.
 
 ## 구조
 

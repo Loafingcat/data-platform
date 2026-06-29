@@ -1,0 +1,20 @@
+[project]
+name = "platform-storage"
+version = "0.1.0"
+description = "벌크 백필 적재기 + TimescaleDB 벤치마크 스크립트 (S4)"
+requires-python = ">=3.11"
+dependencies = [
+    "platform-contracts",
+    "psycopg2-binary>=2.9",
+    "numpy>=1.26",
+]
+
+[tool.uv.sources]
+platform-contracts = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/storage"]

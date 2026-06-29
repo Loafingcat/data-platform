@@ -7,7 +7,7 @@ Modbus TCP 서버로 동작하며, 설비 1대 = Modbus unit(slave) id 1개로 �
 
 ## 구성
 
-- 5개 Asset, 3개 Asset 종류, 9개 (asset, metric) 시계열 스트림 — `contracts.assets.ASSETS` 참고.
+- 5개 Asset, 3개 Asset 종류, 15개 (asset, metric) 시계열 스트림 — `contracts.assets.ASSETS` 참고.
   - 전력계 ×2: 전압(V)·전류(A)·전력(kW)
   - 모터 ×2: rpm·온도(°C)·진동(mm/s)
   - 컨베이어 ×1: 속도(m/s)·부하(%)·온도(°C)

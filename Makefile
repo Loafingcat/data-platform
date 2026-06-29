@@ -18,4 +18,7 @@ health:
 	$(COMPOSE) ps --format "table {{.Name}}\t{{.Status}}"
 
 test:
-	cd platform && python -m pytest tests/ -v
+	cd platform && uv run --no-editable pytest -v
+
+sim:
+	cd platform && uv run --no-editable python -m simulator.main

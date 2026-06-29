@@ -1,0 +1,17 @@
+[project]
+name = "platform-workspace"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["contracts", "simulator"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv.sources]
+platform-contracts = { workspace = true }
+
+[tool.pytest.ini_options]
+testpaths = ["contracts/tests", "simulator/tests"]

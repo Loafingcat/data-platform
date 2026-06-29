@@ -2,20 +2,21 @@
 
 > 산업 시계열 데이터를 수집부터 저장·쿼리까지, 실시간과 배치 양쪽으로 안정적으로 흐르게 만든다.
 
-작성 중 (S0: 부트스트랩 완료). 전체 아키텍처, 벤치마크, 장애 시나리오 결과는 S11에서 완성한다.
+작성 중 (S1: 센서 시뮬레이터 + 데이터 계약 완료). 전체 아키텍처, 벤치마크, 장애 시나리오 결과는 S11에서 완성한다.
 
 ## 현재 상태
 
 - [x] S0. 부트스트랩 — 모노레포 구조, docker-compose 핵심 데이터 계층, Makefile
-- [ ] S1. 센서 시뮬레이터 + 데이터 계약
+- [x] S1. 센서 시뮬레이터 + 데이터 계약 — Modbus TCP, 5 Asset/9 Metric, pydantic 데이터 계약
 - [ ] S2~S11 — `platform/docs/decisions.md` 및 `CLAUDE.md` 참고
 
 ## 실행
 
 ```bash
 cp platform/deploy/.env.example platform/deploy/.env   # 필요 시 값 수정
-make up      # 핵심 스택 기동 (TimescaleDB, Kafka, MinIO, MongoDB)
+make up      # 전체 스택 기동 (TimescaleDB, Kafka, MinIO, MongoDB, simulator)
 make ps      # 헬스체크 상태 확인
+make test    # contracts/simulator pytest 실행 (uv 필요)
 make down    # 종료
 ```
 

@@ -2,6 +2,7 @@ name: industrial-timeseries-platform
 
 # S0 범위: 핵심 데이터 계층(TimescaleDB / Kafka / MinIO / MongoDB)만 기동.
 # Airflow / Prometheus / Grafana는 S6, S8에서 추가한다 (ADR-0001 참고).
+# S1: simulator 서비스 추가 — Modbus TCP로 설비 시계열을 노출 (ADR-0004).
 
 networks:
   platform-net:
@@ -101,5 +102,25 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - platform-net
+
+  simulator:
+    build:
+      context: ..
+      dockerfile: simulator/Dockerfile
+    container_name: platform-simulator
+    restart: unless-stopped
+    environment:
+      MODBUS_HOST: 0.0.0.0
+      MODBUS_PORT: "502"
+    ports:
+      - "${SIMULATOR_MODBUS_PORT:-5020}:502"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 502), timeout=2).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks:
       - platform-net

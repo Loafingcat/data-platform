@@ -166,9 +166,55 @@ Docker를 못 찾으면 `Assumptions.assumeTrue(false, ...)`로 **테스트를 s
   `EXPLAIN ANALYZE`로는 "Filter로 버려지는 행 수"가 0으로 줄어드는 게 명확히 보인다 —
   스트림 수가 늘어날수록 인덱스 없이는 이 비용이 선형으로 늘어난다는 게 핵심 해석.
 
+## ADR-0008: S5 Lakehouse 배치 경로 설계
+
+- **날짜:** 2026-06-30
+- **배경:** S5의 목표는 TimescaleDB 실시간 경로와 병렬로, 원천 시계열을 Parquet Lakehouse에
+  저장·정제·집계하는 배치 경로를 구축하는 것이다. OLTP와 OLAP을 분리해 각 저장소의 강점이
+  어디에 있는지 실측으로 보여주는 게 핵심 서사다.
+
+- **결정 1 — Bronze 소스: TimescaleDB에서 배치 읽기**
+  - 후보: (a) TimescaleDB SELECT, (b) Kafka readings.raw 재소비.
+  - (a) 선택. 실시간 경로(Kafka→Spark→TSDB)와 배치 경로(TSDB→Parquet)가 명확히 분리돼
+    "실시간 vs 배치 두 경로를 왜 둬야 하는가" 서사가 깔끔하다. Kafka 보존 기간 관리라는
+    추가 복잡도도 없앤다.
+
+- **결정 2 — Parquet 파티셔닝: 날짜 단위**
+  - `bronze/year=YYYY/month=MM/day=DD/readings.parquet`
+  - 재처리 단위가 "하루"로 명확하다. 같은 날짜를 재실행하면 동일 S3 키에 덮어써서
+    멱등성을 보장한다(파티션 덮어쓰기 전략). DuckDB가 파일 경로를 직접 지정하면
+    날짜 기반 필터링도 된다.
+  - 날짜+asset_id 이중 파티션도 고려했으나, 설비가 5대뿐인 현재 규모에서는 파일 수가
+    5배 늘어나는 비용만 있고 이득이 크지 않다. 설비가 수천 대 이상이면 재검토한다.
+
+- **결정 3 — Silver 정제: Polars IQR 이상치 + 수집 지연**
+  - `ingest_lag_s`: 수집 지연(초). 실시간 경로에서 얼마나 빨리 들어왔는지 분석 가능.
+  - `is_outlier`: 스트림별 IQR × 1.5 규칙. 자동 정정은 하지 않고(CLAUDE.md 절대 규칙
+    8: "탐지에 집중, 자동 정정은 신중히") 플래그만 붙인다. Gold 집계 및 API 레이어에서
+    선택적으로 필터링할 수 있다.
+
+- **결정 4 — Gold 집계: DuckDB httpfs로 MinIO 직접 쿼리**
+  - 파일을 로컬에 내려받지 않고 DuckDB가 S3(MinIO) URL을 직접 읽는다.
+    이것이 Lakehouse의 핵심 가치("스토리지와 컴퓨트 분리")를 보여주는 패턴이다.
+  - DuckDB SECRET(S3 타입)으로 MinIO 엔드포인트를 설정한다.
+
+- **비교 설계 (compare.py):**
+  - Q1(기간 집계 3일), Q2(1분 다운샘플링), Q3(최근값 15 스트림)을 OLTP vs OLAP 양쪽에서 측정.
+  - 결과를 `docs/benchmarks/s5_oltp_vs_olap.md`에 자동 저장.
+  - 예상 패턴: Q3(최근값)는 TimescaleDB 우세(인덱스), Q1/Q2(집계)는 DuckDB 경쟁력.
+    continuous aggregate가 있으면 Q2도 TimescaleDB가 유리할 수 있음.
+
+- **트레이드오프:**
+  - Parquet Lakehouse는 쓰기 비용이 더 높다(전체 파티션을 다시 써야 함).
+  - TimescaleDB는 실시간 수집·소량 최근값 조회에 최적화; DuckDB/Parquet은 대규모
+    기간 집계·장기 보존·비용 절감에 최적화.
+  - 두 경로를 같이 운영하면 복잡도가 올라가지만, 실제 데이터 인프라에서 OLTP+OLAP
+    이중 경로(Lambda/Kappa 아키텍처)는 대용량 시계열에서 흔한 선택이다.
+
 ## 미결 항목 (다음 단계에서 결정 필요)
 
 - **S1 (해결됨):** 샘플링 주기 1초, Asset/Metric 구성, 이상치/결측 비율 — ADR-0004에 기록.
 - **S2 (해결됨):** 수집기 언어(Java), 계약 공유 방식(JSON) — 위 ADR-0005에 기록.
 - **S3 (해결됨):** 스트리밍 엔진(Spark), 업서트 키/정책, 청크/압축 정책 — 위 ADR-0006에 기록.
 - **S4 (해결됨):** 백필 방식, 벤치마크 규모/쿼리 — 위 ADR-0007에 기록.
+- **S5 (해결됨):** Bronze 소스, 파티셔닝, Silver 정제, Gold 집계 엔진 — 위 ADR-0008에 기록.

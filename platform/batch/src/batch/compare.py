@@ -24,9 +24,10 @@ import psycopg2
 
 from ._s3 import BUCKET, duckdb_s3_secret_sql, s3_client, silver_key
 
-# compare.py 기준으로 4단계 위 = platform/ 디렉터리
-_PLATFORM_ROOT = Path(__file__).parents[3]
-_OUT_PATH = _PLATFORM_ROOT / "docs" / "benchmarks" / "s5_oltp_vs_olap.md"
+# __file__ 기준 상대 경로는 editable/non-editable 설치 위치에 따라 깊이가 달라져
+# 깨진다(non-editable 설치 시 site-packages 아래로 복사돼 parents[3]이 .venv를 가리킴).
+# 대신 모듈 docstring이 명시하는 실행 위치(cwd=platform/)를 기준으로 삼는다.
+_OUT_PATH = Path.cwd() / "docs" / "benchmarks" / "s5_oltp_vs_olap.md"
 
 
 # ── 연결 ──────────────────────────────────────────────────────────────────────
@@ -105,6 +106,8 @@ def run() -> None:
 
     pg = psycopg2.connect(**_pg_dsn())
     ddb = duckdb.connect()
+    # 캐시 없는 환경에서는 LOAD만으로 안 되고 INSTALL이 먼저 필요하다 (ADR-0008 부록 회귀 버그와 동일 원인)
+    ddb.execute("INSTALL httpfs")
     ddb.execute("LOAD httpfs")
     ddb.execute(duckdb_s3_secret_sql())
 

@@ -1,0 +1,46 @@
+# S9: collector(Java/Spring)도 스테이트리스 — Kafka가 진실의 원천이고 collector 자체는
+# 메모리에 아무 것도 들고 있지 않다. 이번 단계에서 수평 확장 대상으로 고른 건 collector가
+# 아니라 streaming이다(ADR-0012) — Modbus 폴링은 단일 소스(simulator)를 향한 단일 흐름이라
+# replica를 늘려도 같은 레지스터를 중복으로 읽을 뿐 처리량이 늘지 않는다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: collector
+  namespace: platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: collector
+  template:
+    metadata:
+      labels:
+        app: collector
+    spec:
+      containers:
+        - name: collector
+          image: industrial-timeseries-platform-collector:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          env:
+            - name: MODBUS_HOST
+              valueFrom:
+                configMapKeyRef: { name: platform-config, key: MODBUS_HOST }
+            - name: MODBUS_PORT
+              valueFrom:
+                configMapKeyRef: { name: platform-config, key: MODBUS_PORT }
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                configMapKeyRef: { name: platform-config, key: KAFKA_BOOTSTRAP_SERVERS }
+          resources:
+            requests: { cpu: 200m, memory: 384Mi }
+            limits: { cpu: 750m, memory: 768Mi }
+          readinessProbe:
+            httpGet: { path: /actuator/health, port: 8080 }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /actuator/health, port: 8080 }
+            initialDelaySeconds: 30
+            periodSeconds: 20

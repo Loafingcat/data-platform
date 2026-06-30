@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  python-tests:
+    name: Python (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.5.x"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # timescaledb/kafka는 docker-compose.yml의 공식 이미지 그대로 띄운다 — 커스텀
+      # 이미지(streaming/api/collector/airflow) 빌드는 생략해 CI 시간을 줄인다. 그 결과
+      # streaming/tests/test_recovery.py(실제 streaming 컨테이너를 SIGKILL하는 컨테이너
+      # 레벨 검증)는 CI에서는 자동 skip되고 로컬 docker-compose 수동 실행으로만 검증한다 —
+      # platform/docs/decisions.md ADR-0014에 범위를 명시.
+      - name: Start TimescaleDB + Kafka
+        run: |
+          cp platform/deploy/.env.example platform/deploy/.env
+          docker compose -f platform/deploy/docker-compose.yml --env-file platform/deploy/.env up -d timescaledb kafka
+
+      - name: Wait for TimescaleDB healthy
+        run: |
+          for i in $(seq 1 30); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' platform-timescaledb 2>/dev/null || echo "starting")
+            if [ "$status" = "healthy" ]; then echo "timescaledb healthy"; exit 0; fi
+            sleep 2
+          done
+          echo "timescaledb did not become healthy in time"; docker logs platform-timescaledb; exit 1
+
+      - name: Wait for Kafka ready
+        run: |
+          for i in $(seq 1 30); do
+            if docker exec platform-kafka /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1; then
+              echo "kafka ready"; exit 0
+            fi
+            sleep 2
+          done
+          echo "kafka did not become ready in time"; docker logs platform-kafka; exit 1
+
+      - name: Run pytest
+        working-directory: platform
+        env:
+          TIMESCALEDB_HOST: localhost
+          TIMESCALEDB_PORT: "5432"
+          TIMESCALEDB_DB: platform
+          TIMESCALEDB_USER: platform
+          TIMESCALEDB_PASSWORD: platform
+          KAFKA_BOOTSTRAP_SERVERS: localhost:9094
+        run: uv run --no-editable pytest -v
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f platform/deploy/docker-compose.yml --env-file platform/deploy/.env down -v
+
+  java-tests:
+    name: Java collector (JUnit5 + Testcontainers)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 로컬 Windows Docker Desktop에서는 docker-java의 named-pipe 호환성 문제로
+      # Testcontainers가 동작하지 않아 skip 처리해 왔다(decisions.md 운영 노트 참고).
+      # GitHub Actions의 Linux 러너는 표준 Unix 소켓을 쓰므로 ModbusPollerIntegrationTest가
+      # 실제 Kafka 컨테이너를 띄워 정상 동작할 것으로 예상된다 — 이게 그 가설을 처음 검증하는 자리다.
+      # 이 저장소는 Windows에서 커밋되어 gradlew의 실행 비트가 git에 없다(100644) —
+      # Linux 러너에서 ./gradlew를 바로 실행하면 Permission denied가 난다.
+      - name: Run gradle test
+        working-directory: platform/collector
+        run: |
+          chmod +x ./gradlew
+          ./gradlew test --no-daemon
+
+      - name: Upload test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: collector-test-report
+          path: platform/collector/build/reports/tests/test

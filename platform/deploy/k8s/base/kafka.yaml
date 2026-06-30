@@ -1,0 +1,120 @@
+# S9: Kafka도 영속 로그(파티션 데이터)를 가진 스테이트풀 워크로드라 StatefulSet.
+# KRaft 컨트롤러 쿼럼은 안정적인 주소가 필요해서 headless Service의 파드별 DNS
+# (kafka-0.kafka)를 쓴다 — 로컬 단일 브로커라 쿼럼은 사실상 자기 자신뿐이지만,
+# 이 주소 규칙은 향후 replicas를 늘릴 때도 그대로 확장된다.
+# publishNotReadyAddresses: true가 필요한 이유 — 닭과 달걀 문제: kafka-0은 자기 자신의
+# KRaft 컨트롤러에 연결하려고 "kafka-0.kafka" 호스트명을 풀어야 하는데, 기본값(false)이면
+# headless Service는 Pod가 Ready 상태가 되어야 그 Pod의 DNS 레코드를 공개한다 — 그런데
+# Ready 판정 자체가 컨트롤러 연결(브로커 API 응답)에 달려 있어 영원히 풀리지 않는 교착을
+# 만든다. true로 설정해 Ready 여부와 무관하게 Pod DNS를 즉시 공개해 이 교착을 끊는다.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: platform
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: kafka
+  ports:
+    - name: plaintext
+      port: 9092
+      targetPort: 9092
+    - name: controller
+      port: 9093
+      targetPort: 9093
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: platform
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka
+  template:
+    metadata:
+      labels:
+        app: kafka
+    spec:
+      containers:
+        - name: kafka
+          image: apache/kafka:3.8.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9092
+            - containerPort: 9093
+          env:
+            - name: KAFKA_NODE_ID
+              value: "1"
+            - name: KAFKA_PROCESS_ROLES
+              value: broker,controller
+            - name: KAFKA_LISTENERS
+              value: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: PLAINTEXT://kafka:9092
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: CONTROLLER
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: 1@kafka-0.kafka:9093
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: PLAINTEXT
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "true"
+            # S9: streaming을 3-replica StatefulSet으로 파티션 정적 배정해 확장하므로
+            # readings.raw가 처음부터 3파티션으로 생성돼야 한다(ADR-0012).
+            - name: KAFKA_NUM_PARTITIONS
+              value: "3"
+            # S10: KAFKA_LOG_DIRS를 명시하지 않으면 이미지 기본값인 /tmp/kafka-logs를
+            # 쓴다 — 아래 volumeMounts로 마운트한 PVC(/var/lib/kafka/data)는 전혀
+            # 사용되지 않고, 카프카는 컨테이너의 휘발성 오버레이 파일시스템에 데이터를
+            # 쓰고 있었다. 그 결과 파드가 재생성될 때마다(OOMKilled든 정상 종료든)
+            # 파티션 로그가 통째로 사라지고 토픽이 빈 상태로 auto-create되어, Spark
+            # 체크포인트가 기억하는 오프셋보다 실제 오프셋이 낮아지는 stale-checkpoint
+            # 장애가 100% 재현됐다. PVC 마운트 경로와 일치시켜 진짜 영속화되게 한다.
+            - name: KAFKA_LOG_DIRS
+              value: /var/lib/kafka/data
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+          # S10: 시나리오1(streaming-0 강제종료) 검증 중 kafka-0가 memory limit 1Gi를
+          # 초과해 OOMKilled됨 — 그 결과 KRaft 단일 노드 unclean shutdown으로 파티션 로그가
+          # truncate되어 ADR-0012 부록과 동일한 stale-checkpoint 장애가 재발했다. 3파티션
+          # 지속 유입 부하에 1Gi가 부족하다고 판단해 limit을 2Gi로 올린다.
+          resources:
+            requests: { cpu: 250m, memory: 1Gi }
+            limits: { cpu: "1", memory: 2Gi }
+          # timeoutSeconds 기본값(1초)으로는 부족하다 — kafka-broker-api-versions.sh는
+          # 매번 새 JVM을 띄워 실행하는 CLI라 1초 안에 끝나지 않을 때가 많고, 그러면
+          # "성공/실패"가 아니라 "probe 자체가 timed out" 상태가 되어 kubelet이 컨테이너를
+          # 강제로 죽이고 재시작한다 — 브로커가 멀쩡히 떠 있어도 크래시루프처럼 보였다.
+          readinessProbe:
+            exec:
+              command: ["/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 5
+          livenessProbe:
+            exec:
+              command: ["/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

@@ -21,6 +21,7 @@ from datetime import date
 import polars as pl
 
 from ._s3 import BUCKET, bronze_key, ensure_bucket, s3_client, silver_key
+from .quality import flag_outliers
 
 
 def _dates_from_bronze(s3) -> list[date]:
@@ -56,31 +57,10 @@ def transform_day(s3, d: date) -> int:
         .alias("ingest_lag_s")
     )
 
-    # IQR 이상치 플래그: 스트림(asset_id, metric)별로 Q1/Q3 계산
+    # IQR 이상치 플래그: 스트림(asset_id, metric)별로 Q1/Q3 계산 (batch.quality 공용 함수 —
+    # S8 운영 품질 체크 잡도 같은 함수를 써서 "이상치"의 정의를 한 곳에서만 관리한다).
     # 백필 데이터는 정규분포 노이즈라 대부분 정상 범위 — 극단값만 걸림
-    stats = (
-        df.group_by(["asset_id", "metric"])
-        .agg(
-            pl.col("value").quantile(0.25).alias("q1"),
-            pl.col("value").quantile(0.75).alias("q3"),
-        )
-        .with_columns((pl.col("q3") - pl.col("q1")).alias("iqr"))
-        .with_columns(
-            (pl.col("q1") - 1.5 * pl.col("iqr")).alias("fence_lo"),
-            (pl.col("q3") + 1.5 * pl.col("iqr")).alias("fence_hi"),
-        )
-    )
-
-    df = (
-        df.join(stats, on=["asset_id", "metric"], how="left")
-        .with_columns(
-            (
-                (pl.col("value") < pl.col("fence_lo"))
-                | (pl.col("value") > pl.col("fence_hi"))
-            ).alias("is_outlier")
-        )
-        .drop(["q1", "q3", "iqr", "fence_lo", "fence_hi"])
-    )
+    df = flag_outliers(df, group_cols=["asset_id", "metric"], value_col="value")
 
     buf = io.BytesIO()
     df.write_parquet(buf, compression="snappy")

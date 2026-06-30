@@ -1,0 +1,49 @@
+# S9: Helm 대신 kubectl 내장 kustomize를 쓴다 — Helm이 로컬에 없고, 차트 템플릿
+# 문법 한 겹 없이 순수 YAML을 그대로 두는 게 면접에서 설명하기도 더 직접적이다(ADR-0012).
+# configMapGenerator는 monitoring/, storage/sql의 원본 파일을 그대로 읽어 ConfigMap을
+# 만든다 — docker-compose의 bind mount와 같은 "원본은 한 곳에만" 원칙을 유지한다.
+namespace: platform
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - secret.yaml
+  - timescaledb.yaml
+  - kafka.yaml
+  - minio.yaml
+  - mongodb.yaml
+  - simulator.yaml
+  - collector.yaml
+  - streaming.yaml
+  - api.yaml
+  - prometheus.yaml
+  - pushgateway.yaml
+  - grafana.yaml
+  - airflow.yaml
+
+configMapGenerator:
+  - name: timescaledb-initdb
+    namespace: platform
+    files:
+      - ../../../storage/sql/001_create_readings_hypertable.sql
+
+  - name: grafana-datasources
+    namespace: platform
+    files:
+      - ../../../monitoring/grafana/provisioning/datasources/timescaledb.yml
+      - ../../../monitoring/grafana/provisioning/datasources/prometheus.yml
+
+  - name: grafana-dashboard-provider
+    namespace: platform
+    files:
+      - ../../../monitoring/grafana/provisioning/dashboards/dashboards.yml
+
+  - name: grafana-dashboards
+    namespace: platform
+    files:
+      - ../../../monitoring/grafana/dashboards/asset_timeseries.json
+      - ../../../monitoring/grafana/dashboards/pipeline_metrics.json
+      - ../../../monitoring/grafana/dashboards/data_quality.json
+
+generatorOptions:
+  disableNameSuffixHash: true

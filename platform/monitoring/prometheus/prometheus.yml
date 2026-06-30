@@ -1,0 +1,28 @@
+# S8 Prometheus 스크레이프 설정.
+#
+# pull 대상(상시 프로세스, 자체 /metrics 노출): collector, streaming.
+# push 대상(짧게 실행되고 끝나는 배치 잡): pushgateway 하나만 긁는다 — Airflow 태스크와
+# data_quality_check 잡은 끝나기 직전에 Pushgateway로 값을 밀어넣고(batch.metrics 참고),
+# Prometheus는 평소 pull하듯 Pushgateway를 스크레이프한다(S8 설계 결정, ADR-0011).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: collector
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["collector:8080"]
+
+  - job_name: streaming
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["streaming:8000"]
+
+  - job_name: pushgateway
+    # honor_labels: true가 없으면 Prometheus가 스크레이프 시 job/instance 라벨을
+    # "pushgateway"로 덮어써버려서, 클라이언트가 push할 때 지정한 job(lakehouse_daily,
+    # data_quality_check)·task_id 라벨이 사라진다. push된 라벨을 그대로 보존해야 한다.
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway:9091"]

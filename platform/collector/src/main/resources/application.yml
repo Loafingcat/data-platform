@@ -15,6 +15,17 @@ collector:
     port: ${MODBUS_PORT:5020}
   poll-interval-ms: ${COLLECTOR_POLL_INTERVAL_MS:1000}
 
+server:
+  port: ${COLLECTOR_HTTP_PORT:8080}
+
+# S8: Prometheus가 GET /actuator/prometheus를 긁어간다. health는 docker-compose 헬스체크용으로
+# 같이 켜둔다. 그 외 actuator 엔드포인트(env, beans 등)는 운영 정보 노출 표면을 넓히므로 막아둔다.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: prometheus,health
+
 logging:
   level:
     com.platform.collector: INFO

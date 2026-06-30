@@ -1,0 +1,83 @@
+# S9 핵심: streaming의 수평 확장은 "그냥 replicas를 늘리는" 게 아니다.
+#
+# Spark Structured Streaming은 Kafka 컨슈머 그룹 리밸런스에 참여하지 않고 체크포인트로
+# 오프셋을 관리한다(ADR-0006) — 그래서 단순 Deployment + replicas:3이면 세 replica가
+# 전부 토픽 전체를 중복으로 읽거나, 체크포인트 디렉터리를 공유해 충돌한다.
+# 대신: readings.raw를 3파티션으로 만들고(kafka.yaml), 각 replica가 자기 ordinal과
+# 같은 번호의 파티션 1개만 정적으로 담당하게 한다(kafka_to_timescaledb.assigned_partitions,
+# POD_NAME의 끝자리를 읽음). StatefulSet을 쓰는 이유는 두 가지 안정적 정체성이 필요해서다:
+#   1) 파드 이름이 매 재시작에도 streaming-0/1/2로 고정돼야 같은 파티션을 계속 담당한다
+#      (Deployment의 파드는 재시작마다 임의의 해시 접미사로 이름이 바뀐다).
+#   2) volumeClaimTemplates로 각 replica가 자기 전용 체크포인트 PVC를 갖는다 — 재시작 후도
+#      streaming-0은 항상 streaming-0의 체크포인트로 돌아온다(파티션과 체크포인트가
+#      엇갈리면 ADR-0006의 멱등성 증명이 깨진다).
+apiVersion: v1
+kind: Service
+metadata:
+  name: streaming
+  namespace: platform
+  labels:
+    app: streaming
+spec:
+  clusterIP: None
+  selector:
+    app: streaming
+  ports:
+    - name: metrics
+      port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: streaming
+  namespace: platform
+spec:
+  serviceName: streaming
+  replicas: 3
+  selector:
+    matchLabels:
+      app: streaming
+  template:
+    metadata:
+      labels:
+        app: streaming
+        # Prometheus의 kubernetes_sd_configs(role: pod)가 이 라벨로 streaming
+        # 파드만 골라 개별 스크레이프한다(prometheus.yaml relabel_configs 참고) —
+        # replica마다 담당 파티션이 달라 지표(lag 등)도 달라서 합쳐 보면 안 된다.
+        prometheus.io/scrape: "true"
+    spec:
+      containers:
+        - name: streaming
+          image: industrial-timeseries-platform-streaming:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+              name: metrics
+          envFrom:
+            - configMapRef:
+                name: platform-config
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: TIMESCALEDB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: platform-secrets, key: TIMESCALEDB_PASSWORD }
+            - name: STREAMING_METRICS_PORT
+              value: "8000"
+          volumeMounts:
+            - name: checkpoints
+              mountPath: /data/checkpoints
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { cpu: "1500m", memory: 2Gi }
+  volumeClaimTemplates:
+    - metadata:
+        name: checkpoints
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi

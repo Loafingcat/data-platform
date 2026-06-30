@@ -1,0 +1,93 @@
+{
+  "title": "Data Quality (S8)",
+  "uid": "data-quality-s8",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "utc",
+  "time": { "from": "now-6h", "to": "now" },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "결측 구간 (최근 점검, > 3초)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "quality_check_gaps_total",
+          "legendFormat": "gaps",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "이상치 (IQR 1.5x, 최근 점검)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "quality_check_outliers_total",
+          "legendFormat": "outliers",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "지연 도착 (ingest - event > 30초, 최근 점검)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "quality_check_late_arrivals_total",
+          "legendFormat": "late",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "점검 대상 행 수 / 점검 소요 시간",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "batch_task_row_count{job=\"data_quality_check\"}",
+          "legendFormat": "checked_rows",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "batch_task_duration_seconds{job=\"data_quality_check\"}",
+          "legendFormat": "elapsed_s",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "마지막 점검 이후 경과 시간 (staleness)",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "expr": "time() - batch_task_last_run_timestamp_seconds{job=\"data_quality_check\"}",
+          "legendFormat": "age(s)",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

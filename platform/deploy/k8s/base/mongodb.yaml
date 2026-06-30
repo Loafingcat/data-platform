@@ -1,0 +1,76 @@
+# S9: MongoDB — 현재 파이프라인 코드에서 실제로 쓰이진 않지만(설비 메타데이터용으로
+# 자리만 잡아둔 상태, CLAUDE.md 1장의 (선택) NoSQL) docker-compose 스택의 일부이므로
+# k8s에서도 동일하게 구성해 패리티를 유지한다.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongodb
+  namespace: platform
+spec:
+  clusterIP: None
+  selector:
+    app: mongodb
+  ports:
+    - port: 27017
+      targetPort: 27017
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongodb
+  namespace: platform
+spec:
+  serviceName: mongodb
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mongodb
+  template:
+    metadata:
+      labels:
+        app: mongodb
+    spec:
+      containers:
+        - name: mongodb
+          image: mongo:7
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 27017
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef: { name: platform-secrets, key: MONGODB_USER }
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: platform-secrets, key: MONGODB_PASSWORD }
+            - name: MONGO_INITDB_DATABASE
+              valueFrom:
+                configMapKeyRef: { name: platform-config, key: MONGODB_DB }
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          # mongosh는 매번 새 프로세스로 떠서 ping 하나 보내는 데도 기본 timeoutSeconds(1초)를
+          # 넘기기 쉽다 — kafka와 같은 이유로 timeoutSeconds를 늘려둔다.
+          readinessProbe:
+            exec:
+              command: ["mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 10
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi

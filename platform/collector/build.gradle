@@ -21,6 +21,12 @@ ext {
 
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter'
+    // S8: actuator + web이 있어야 /actuator/prometheus가 HTTP로 노출된다(actuator만 있으면
+    // 임베드 서버가 없어 JMX로만 보임). Prometheus는 pull 모델이라 collector가 직접 떠 있는
+    // HTTP 엔드포인트를 긁어가야 한다 — collector는 상시 실행 서비스라 이 방식이 자연스럽다.
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'io.micrometer:micrometer-registry-prometheus'
     implementation 'org.springframework.kafka:spring-kafka'
     implementation 'com.ghgande:j2mod:3.2.1'
     implementation 'com.fasterxml.jackson.core:jackson-databind'

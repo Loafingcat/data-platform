@@ -65,7 +65,8 @@ def _wait_for_marker(timeout: float) -> str | None:
     """docker logs -f를 새로 따라가며 [recovery-window] 줄이 나타나는 순간 그 줄을 반환한다."""
     proc = subprocess.Popen(
         ["docker", "logs", "-f", "--tail", "0", CONTAINER],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
     )
     lines: queue.Queue[str] = queue.Queue()
 

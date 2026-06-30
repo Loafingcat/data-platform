@@ -8,6 +8,11 @@ name: industrial-timeseries-platform
 #     — Spark Structured Streaming이 Kafka readings.raw를 TimescaleDB로 업서트 (ADR-0006).
 # S6: Airflow 서비스 추가 (airflow-init / airflow-webserver / airflow-scheduler)
 #     — S5 배치 파이프라인(Bronze/Silver/Gold)을 일별 스케줄로 오케스트레이션 (ADR-0009).
+# S7: api(FastAPI 조회 API) + grafana(설비 시계열 대시보드) 추가 (ADR-0010).
+#     Grafana는 S8에서 Prometheus 기반 파이프라인 메트릭 대시보드로 같은 인스턴스를 확장한다.
+# S8: prometheus + pushgateway 추가 (ADR-0011). collector/streaming은 prometheus가 직접
+#     pull하고, Airflow 태스크/data_quality_check처럼 끝나고 사라지는 잡은 pushgateway에
+#     push한 뒤 prometheus가 pushgateway를 pull한다.
 
 networks:
   platform-net:
@@ -20,39 +25,50 @@ volumes:
   mongodb-data:
   streaming-checkpoints:
   airflow-logs:
+  grafana-data:
+  prometheus-data:
 
 # ── Airflow 공통 설정 (YAML anchor) ───────────────────────────────────────────
 # airflow-init / airflow-webserver / airflow-scheduler 가 모두 같은 환경변수·
 # 볼륨·네트워크를 공유한다.
+# airflow-init만 환경변수를 하나 더 얹어야 해서(CONNECTION_CHECK_MAX_COUNT) 공통 환경변수를
+# 별도 앵커로 뺐다 — 서비스 전체를 머지하는 `<<: *airflow-common`은 같은 키(environment)를
+# 로컬에서 다시 정의하면 통째로 덮어써버리므로, environment 안에서 다시 `<<: *airflow-common-env`로
+# 머지해야 변수 단위로 합쳐진다.
+x-airflow-common-env: &airflow-common-env
+  # Airflow 메타데이터 DB: TimescaleDB의 별도 `airflow` 데이터베이스
+  # airflow-init 컨테이너가 최초 기동 시 DB를 생성하고 마이그레이션을 실행한다.
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: >-
+    postgresql+psycopg2://${TIMESCALEDB_USER:-platform}:${TIMESCALEDB_PASSWORD:-platform}@timescaledb:5432/airflow
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__CORE__FERNET_KEY: "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+  AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+  AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+  # S5 batch 잡이 읽는 환경변수 (컨테이너 내부 서비스 이름으로 연결)
+  TIMESCALEDB_HOST: timescaledb
+  TIMESCALEDB_PORT: "5432"
+  TIMESCALEDB_DB: ${TIMESCALEDB_DB:-platform}
+  TIMESCALEDB_USER: ${TIMESCALEDB_USER:-platform}
+  TIMESCALEDB_PASSWORD: ${TIMESCALEDB_PASSWORD:-platform}
+  MINIO_HOST: minio
+  MINIO_PORT: "9000"
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:-platform}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-platform123}
+  MINIO_BUCKET: lakehouse
+  # DAG 백필 시작일 — S4 backfill 날짜와 맞춰야 한다
+  LAKEHOUSE_DAG_START_DATE: "2026-06-23"
+  # S8: Airflow 태스크(끝나고 사라지는 프로세스)가 메트릭을 push할 대상
+  PUSHGATEWAY_URL: pushgateway:9091
+
 x-airflow-common: &airflow-common
   build:
     context: ..
     dockerfile: orchestration/Dockerfile
   image: platform-airflow:latest
   environment:
-    # Airflow 메타데이터 DB: TimescaleDB의 별도 `airflow` 데이터베이스
-    # airflow-init 컨테이너가 최초 기동 시 DB를 생성하고 마이그레이션을 실행한다.
-    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: >-
-      postgresql+psycopg2://${TIMESCALEDB_USER:-platform}:${TIMESCALEDB_PASSWORD:-platform}@timescaledb:5432/airflow
-    AIRFLOW__CORE__EXECUTOR: LocalExecutor
-    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
-    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-    AIRFLOW__CORE__FERNET_KEY: "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
-    AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
-    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
-    # S5 batch 잡이 읽는 환경변수 (컨테이너 내부 서비스 이름으로 연결)
-    TIMESCALEDB_HOST: timescaledb
-    TIMESCALEDB_PORT: "5432"
-    TIMESCALEDB_DB: ${TIMESCALEDB_DB:-platform}
-    TIMESCALEDB_USER: ${TIMESCALEDB_USER:-platform}
-    TIMESCALEDB_PASSWORD: ${TIMESCALEDB_PASSWORD:-platform}
-    MINIO_HOST: minio
-    MINIO_PORT: "9000"
-    MINIO_ROOT_USER: ${MINIO_ROOT_USER:-platform}
-    MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-platform123}
-    MINIO_BUCKET: lakehouse
-    # DAG 백필 시작일 — S4 backfill 날짜와 맞춰야 한다
-    LAKEHOUSE_DAG_START_DATE: "2026-06-23"
+    <<: *airflow-common-env
   volumes:
     - ../orchestration/dags:/opt/airflow/dags:ro
     - ../orchestration/plugins:/opt/airflow/plugins:ro
@@ -103,6 +119,11 @@ services:
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      # S9: readings.raw를 3파티션으로 자동 생성 — k8s에서 streaming을 3-replica
+      # StatefulSet으로 수평 확장할 때 파티션 1개당 1 replica로 정적 배정한다(ADR-0012).
+      # collector가 asset_id를 Kafka 메시지 키로 보내므로(ModbusPoller.publish) 파티션이
+      # 늘어도 같은 설비의 레코드는 항상 같은 파티션에 남아 순서가 보존된다.
+      KAFKA_NUM_PARTITIONS: "3"
     ports:
       - "${KAFKA_EXTERNAL_PORT:-9094}:9094"
     volumes:
@@ -233,37 +254,22 @@ services:
   airflow-init:
     <<: *airflow-common
     container_name: platform-airflow-init
-    # Python으로 airflow DB 생성(없으면) → db migrate → 관리자 계정 생성
-    command: >-
-      bash -c "
-        python -c \"
-import os, psycopg2
-conn = psycopg2.connect(
-    host='timescaledb',
-    port=5432,
-    dbname='postgres',
-    user=os.environ['TIMESCALEDB_USER'],
-    password=os.environ['TIMESCALEDB_PASSWORD'],
-)
-conn.autocommit = True
-with conn.cursor() as cur:
-    cur.execute(\\\"SELECT 1 FROM pg_database WHERE datname='airflow'\\\")
-    if not cur.fetchone():
-        cur.execute('CREATE DATABASE airflow')
-        print('airflow DB 생성됨')
-    else:
-        print('airflow DB 이미 존재')
-conn.close()
-\" &&
-        airflow db migrate &&
-        airflow users create
-          --username admin
-          --firstname Admin
-          --lastname Admin
-          --role Admin
-          --email admin@example.com
-          --password admin || true
-      "
+    environment:
+      <<: *airflow-common-env
+      # apache/airflow 베이스 이미지의 entrypoint는 우리 command를 실행하기 전에
+      # 자체적으로 `airflow db check`로 AIRFLOW__DATABASE__SQL_ALCHEMY_CONN 접속을
+      # 미리 검증한다. 그런데 그 연결 문자열이 가리키는 `airflow` DB는 바로 이
+      # 컨테이너(airflow-init.sh)가 만들 대상이라 아직 존재하지 않는다 — 선검증이
+      # "DB 없음"으로 항상 실패해 스크립트가 시작되기도 전에 죽는다.
+      # CONNECTION_CHECK_MAX_COUNT=0으로 entrypoint의 그 선검증만 끄고, DB 생성
+      # 이후 단계(db migrate)는 airflow-init.sh 안에서 명시적으로 수행한다.
+      CONNECTION_CHECK_MAX_COUNT: "0"
+    # airflow DB 생성(없으면) → db migrate → 관리자 계정 생성.
+    # 예전엔 이 로직을 YAML 안에 멀티라인 문자열로 직접 박아넣었는데, 쉘 인용을
+    # 두 겹(bash -c 안의 python -c) 중첩하면서 블록 스칼라 들여쓰기 규칙을 어겨
+    # 파싱이 깨졌다 — exec 폼(리스트)으로 스크립트 파일을 직접 실행하면 쉘 인용
+    # 중첩이 전혀 없어 이 문제가 원천적으로 없다.
+    command: ["bash", "/opt/airflow/airflow-init.sh"]
     restart: "no"
 
   airflow-webserver:
@@ -287,13 +293,100 @@ conn.close()
       airflow-init:
         condition: service_completed_successfully
 
+  # ── S7: 데이터 조회 API + 대시보드 ────────────────────────────────────────────
+  api:
+    build:
+      context: ..
+      dockerfile: api/Dockerfile
+    container_name: platform-api
+    restart: unless-stopped
+    environment:
+      TIMESCALEDB_HOST: timescaledb
+      TIMESCALEDB_PORT: "5432"
+      TIMESCALEDB_DB: ${TIMESCALEDB_DB:-platform}
+      TIMESCALEDB_USER: ${TIMESCALEDB_USER:-platform}
+      TIMESCALEDB_PASSWORD: ${TIMESCALEDB_PASSWORD:-platform}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - platform-net
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: platform-grafana
+    restart: unless-stopped
+    environment:
+      TIMESCALEDB_DB: ${TIMESCALEDB_DB:-platform}
+      TIMESCALEDB_USER: ${TIMESCALEDB_USER:-platform}
+      TIMESCALEDB_PASSWORD: ${TIMESCALEDB_PASSWORD:-platform}
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ../monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    networks:
+      - platform-net
+
+  # ── S8: 모니터링 ──────────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: platform-prometheus
+    restart: unless-stopped
+    volumes:
+      - ../monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - platform-net
+
+  pushgateway:
+    image: prom/pushgateway:v1.10.0
+    container_name: platform-pushgateway
+    restart: unless-stopped
+    ports:
+      - "${PUSHGATEWAY_PORT:-9091}:9091"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9091/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - platform-net
+
   airflow-scheduler:
     <<: *airflow-common
     container_name: platform-airflow-scheduler
     command: scheduler
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "airflow", "jobs", "check", "--job-type", "SchedulerJob", "--hostname", "$${HOSTNAME}"]
+      # exec form(CMD 배열)은 셸을 거치지 않아 $HOSTNAME이 치환되지 않고 문자열
+      # "${HOSTNAME}" 그대로 --hostname에 전달돼 매번 "No alive jobs found"로 실패했다
+      # (실제 동작하는 hostname과 절대 일치하지 않으니 항상 unhealthy). CMD-SHELL로
+      # 바꿔야 셸이 $HOSTNAME을 실제 컨테이너 hostname으로 치환해준다.
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --hostname \"$$HOSTNAME\""]
       interval: 30s
       timeout: 10s
       retries: 5

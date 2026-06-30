@@ -1,0 +1,63 @@
+{
+  "title": "Asset Timeseries (S7)",
+  "uid": "asset-timeseries-s7",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "utc",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "asset_id",
+        "type": "query",
+        "datasource": { "type": "postgres", "uid": "TimescaleDB" },
+        "query": "SELECT DISTINCT asset_id FROM readings ORDER BY 1",
+        "refresh": 2,
+        "current": {}
+      },
+      {
+        "name": "metric",
+        "type": "query",
+        "datasource": { "type": "postgres", "uid": "TimescaleDB" },
+        "query": "SELECT DISTINCT metric FROM readings WHERE asset_id = '$asset_id' ORDER BY 1",
+        "refresh": 2,
+        "current": {}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "$asset_id / $metric — avg/min/max",
+      "type": "timeseries",
+      "gridPos": { "h": 14, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "postgres", "uid": "TimescaleDB" },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "TimescaleDB" },
+          "format": "time_series",
+          "rawSql": "SELECT $__timeGroupAlias(event_time, $__interval), avg(value) AS \"avg\", min(value) AS \"min\", max(value) AS \"max\" FROM readings WHERE asset_id = '$asset_id' AND metric = '$metric' AND $__timeFilter(event_time) GROUP BY 1 ORDER BY 1",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "최신값",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 14 },
+      "datasource": { "type": "postgres", "uid": "TimescaleDB" },
+      "targets": [
+        {
+          "datasource": { "type": "postgres", "uid": "TimescaleDB" },
+          "format": "table",
+          "rawSql": "SELECT value, unit, event_time FROM readings WHERE asset_id = '$asset_id' AND metric = '$metric' ORDER BY event_time DESC LIMIT 1",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

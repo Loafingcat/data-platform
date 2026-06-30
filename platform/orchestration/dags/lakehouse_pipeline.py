@@ -59,25 +59,30 @@ def _export_bronze(ds: str, ti, **kwargs):
     from datetime import date
     from batch._s3 import ensure_bucket, s3_client
     from batch.bronze import export_day
+    from batch.metrics import push_batch_result
 
     d = date.fromisoformat(ds)
     log.info("[bronze] 시작: 처리 날짜=%s", ds)
     t0 = time.perf_counter()
 
-    pg = _pg_connect()
-    s3 = s3_client()
-    ensure_bucket(s3)
-
     try:
-        n = export_day(pg, s3, d)
-    finally:
-        pg.close()
+        pg = _pg_connect()
+        s3 = s3_client()
+        ensure_bucket(s3)
+        try:
+            n = export_day(pg, s3, d)
+        finally:
+            pg.close()
+    except Exception:
+        push_batch_result("lakehouse_daily", "export_bronze", success=False)
+        raise
 
     elapsed = time.perf_counter() - t0
     log.info("[bronze] 완료: %s행, %.2fs", f"{n:,}", elapsed)
 
     ti.xcom_push(key="row_count", value=n)
     ti.xcom_push(key="elapsed_s", value=round(elapsed, 2))
+    push_batch_result("lakehouse_daily", "export_bronze", success=True, row_count=n, elapsed_s=elapsed)
     return n
 
 
@@ -89,19 +94,26 @@ def _transform_silver(ds: str, ti, **kwargs):
     from datetime import date
     from batch._s3 import ensure_bucket, s3_client
     from batch.silver import transform_day
+    from batch.metrics import push_batch_result
 
     d = date.fromisoformat(ds)
     log.info("[silver] 시작: 처리 날짜=%s", ds)
     t0 = time.perf_counter()
 
-    s3 = s3_client()
-    ensure_bucket(s3)
-    n = transform_day(s3, d)
+    try:
+        s3 = s3_client()
+        ensure_bucket(s3)
+        n = transform_day(s3, d)
+    except Exception:
+        push_batch_result("lakehouse_daily", "transform_silver", success=False)
+        raise
+
     elapsed = time.perf_counter() - t0
 
     log.info("[silver] 완료: %s행, %.2fs", f"{n:,}", elapsed)
     ti.xcom_push(key="row_count", value=n)
     ti.xcom_push(key="elapsed_s", value=round(elapsed, 2))
+    push_batch_result("lakehouse_daily", "transform_silver", success=True, row_count=n, elapsed_s=elapsed)
     return n
 
 
@@ -115,53 +127,64 @@ def _aggregate_gold(ds: str, ti, **kwargs):
     import duckdb
     import pyarrow.parquet as pq
     from batch._s3 import BUCKET, duckdb_s3_secret_sql, ensure_bucket, gold_key, s3_client
+    from batch.metrics import push_batch_result
 
     log.info("[gold] 시작: execution_date=%s (전체 Silver 재집계)", ds)
     t0 = time.perf_counter()
 
-    s3 = s3_client()
-    ensure_bucket(s3)
+    try:
+        s3 = s3_client()
+        ensure_bucket(s3)
 
-    resp = s3.list_objects_v2(Bucket=BUCKET, Prefix="silver/")
-    silver_keys_list = sorted(obj["Key"] for obj in resp.get("Contents", []))
-    if not silver_keys_list:
-        log.warning("[gold] Silver 파일 없음 — 스킵")
-        ti.xcom_push(key="row_count", value=0)
-        return 0
+        resp = s3.list_objects_v2(Bucket=BUCKET, Prefix="silver/")
+        silver_keys_list = sorted(obj["Key"] for obj in resp.get("Contents", []))
+        if not silver_keys_list:
+            log.warning("[gold] Silver 파일 없음 — 스킵")
+            ti.xcom_push(key="row_count", value=0)
+            push_batch_result("lakehouse_daily", "aggregate_gold", success=True, row_count=0)
+            return 0
 
-    log.info("[gold] Silver 파일 %d개 집계 중...", len(silver_keys_list))
-    conn = duckdb.connect()
-    conn.execute("LOAD httpfs")
-    conn.execute(duckdb_s3_secret_sql())
+        log.info("[gold] Silver 파일 %d개 집계 중...", len(silver_keys_list))
+        conn = duckdb.connect()
+        # INSTALL은 캐시가 없는 새 환경(예: 이미지 재빌드 직후)에서 httpfs 확장을 내려받는다 —
+        # LOAD만 호출하면 이 duckdb 버전은 자동 설치를 하지 않고 "Install it first" 에러를 낸다.
+        # 이미 설치돼 있으면 캐시를 그대로 쓰므로 매번 호출해도 비용이 거의 없다.
+        conn.execute("INSTALL httpfs")
+        conn.execute("LOAD httpfs")
+        conn.execute(duckdb_s3_secret_sql())
 
-    silver_paths = ", ".join(f"'s3://{BUCKET}/{k}'" for k in silver_keys_list)
-    result = conn.execute(f"""
-        SELECT
-            CAST(event_time AS DATE)         AS day,
-            asset_id, asset_type, metric, unit,
-            COUNT(*)                          AS n_readings,
-            AVG(value)                        AS avg_value,
-            MIN(value)                        AS min_value,
-            MAX(value)                        AS max_value,
-            STDDEV(value)                     AS std_value,
-            SUM(CAST(is_outlier AS INTEGER))  AS n_outliers,
-            AVG(ingest_lag_s)                 AS avg_ingest_lag_s
-        FROM read_parquet([{silver_paths}])
-        GROUP BY 1, 2, 3, 4, 5
-        ORDER BY 1, 2, 4
-    """).arrow()
-    conn.close()
+        silver_paths = ", ".join(f"'s3://{BUCKET}/{k}'" for k in silver_keys_list)
+        result = conn.execute(f"""
+            SELECT
+                CAST(event_time AS DATE)         AS day,
+                asset_id, asset_type, metric, unit,
+                COUNT(*)                          AS n_readings,
+                AVG(value)                        AS avg_value,
+                MIN(value)                        AS min_value,
+                MAX(value)                        AS max_value,
+                STDDEV(value)                     AS std_value,
+                SUM(CAST(is_outlier AS INTEGER))  AS n_outliers,
+                AVG(ingest_lag_s)                 AS avg_ingest_lag_s
+            FROM read_parquet([{silver_paths}])
+            GROUP BY 1, 2, 3, 4, 5
+            ORDER BY 1, 2, 4
+        """).to_arrow_table()
+        conn.close()
 
-    buf = io.BytesIO()
-    pq.write_table(result, buf, compression="snappy")
-    buf.seek(0)
-    s3.put_object(Bucket=BUCKET, Key=gold_key(), Body=buf.getvalue())
+        buf = io.BytesIO()
+        pq.write_table(result, buf, compression="snappy")
+        buf.seek(0)
+        s3.put_object(Bucket=BUCKET, Key=gold_key(), Body=buf.getvalue())
+    except Exception:
+        push_batch_result("lakehouse_daily", "aggregate_gold", success=False)
+        raise
 
     elapsed = time.perf_counter() - t0
     n = result.num_rows
     log.info("[gold] 완료: %d개 (asset,metric,day) 집계행, %.2fs", n, elapsed)
     ti.xcom_push(key="row_count", value=n)
     ti.xcom_push(key="elapsed_s", value=round(elapsed, 2))
+    push_batch_result("lakehouse_daily", "aggregate_gold", success=True, row_count=n, elapsed_s=elapsed)
     return n
 
 

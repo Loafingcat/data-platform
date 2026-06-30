@@ -1,0 +1,40 @@
+# S9: 비밀이 아닌 설정값. docker-compose의 .env.example 기본값과 동일하게 맞췄다 —
+# k8s Service 이름(timescaledb, kafka, minio, ...)이 곧 DNS 이름이라 호스트값만
+# 컨테이너 이름에서 Service 이름으로 바뀐다.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-config
+  namespace: platform
+data:
+  TIMESCALEDB_HOST: timescaledb
+  TIMESCALEDB_PORT: "5432"
+  TIMESCALEDB_DB: platform
+  TIMESCALEDB_USER: platform
+
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_TOPIC: readings.raw
+
+  MINIO_HOST: minio
+  MINIO_PORT: "9000"
+  MINIO_BUCKET: lakehouse
+
+  MONGODB_DB: platform
+
+  MODBUS_HOST: simulator
+  MODBUS_PORT: "502"
+
+  PUSHGATEWAY_URL: pushgateway:9091
+
+  TRIGGER_INTERVAL_SECONDS: "2"
+  CHECKPOINT_LOCATION: /data/checkpoints/kafka_to_timescaledb
+  # S10 복구 테스트용 의도적 지연 — k8s에서도 ADR-0006 멱등성 증명을 그대로 재현할 수 있게 유지.
+  BATCH_ARTIFICIAL_DELAY_SECONDS: "2"
+
+  LAKEHOUSE_DAG_START_DATE: "2026-06-23"
+
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth
+  AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"

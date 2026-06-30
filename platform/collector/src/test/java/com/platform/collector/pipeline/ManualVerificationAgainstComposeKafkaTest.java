@@ -6,6 +6,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.platform.collector.contract.ContractRegistry;
 import com.platform.collector.kafka.KafkaTopics;
 import com.platform.collector.reading.ReadingValidator;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -69,7 +70,8 @@ class ManualVerificationAgainstComposeKafkaTest {
                 4, new int[]{1480, 500, 210},
                 5, new int[]{100, 600, 500}
         ));
-        ModbusPoller poller = new ModbusPoller(registry, fakeReader, validator, kafkaTemplate, objectMapper);
+        ModbusPoller poller = new ModbusPoller(
+                registry, fakeReader, validator, kafkaTemplate, objectMapper, new SimpleMeterRegistry());
         poller.poll();
 
         List<ConsumerRecord<String, String>> raw = new ArrayList<>();

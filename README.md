@@ -2,7 +2,7 @@
 
 > 산업 시계열 데이터를 수집부터 저장·쿼리까지, 실시간과 배치 양쪽으로 안정적으로 흐르게 만든다.
 
-작성 중 (S5: Lakehouse 배치 파이프라인 완료). 전체 아키텍처, 장애 시나리오 결과는 S11에서 완성한다.
+작성 중 (S6: Airflow 오케스트레이션 완료). 전체 아키텍처, 장애 시나리오 결과는 S11에서 완성한다.
 
 ## 현재 상태
 
@@ -12,7 +12,8 @@
 - [x] S3. 실시간 적재 → TimescaleDB — Spark Structured Streaming, 업서트 멱등성, 강제 kill·재시작 복구 증명
 - [x] S4. 합성 대량 데이터 + 쿼리 성능 측정 — 907만 건 백필, 연속집계(~10.8배), 인덱스 효과 EXPLAIN 분석
 - [x] S5. Lakehouse 배치 경로 — Bronze/Silver/Gold Parquet(MinIO), Polars 정제, DuckDB 집계, OLTP vs OLAP 비교
-- [ ] S6~S11 — `platform/docs/decisions.md` 및 `CLAUDE.md` 참고
+- [x] S6. Airflow 오케스트레이션 — 일별 DAG, 자동 백필(catchup), 재시도, 멱등성 테스트, docker compose 통합
+- [ ] S7~S11 — `platform/docs/decisions.md` 및 `CLAUDE.md` 참고
 
 ## 실행
 

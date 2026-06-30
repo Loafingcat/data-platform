@@ -211,6 +211,51 @@ Docker를 못 찾으면 `Assumptions.assumeTrue(false, ...)`로 **테스트를 s
   - 두 경로를 같이 운영하면 복잡도가 올라가지만, 실제 데이터 인프라에서 OLTP+OLAP
     이중 경로(Lambda/Kappa 아키텍처)는 대용량 시계열에서 흔한 선택이다.
 
+## ADR-0009: S6 Airflow 오케스트레이션 설계
+
+- **날짜:** 2026-06-30
+- **배경:** S5 배치 파이프라인(Bronze/Silver/Gold)을 수동으로 실행하면 스케줄 관리·실패
+  재시도·백필이 불가능하다. Airflow로 오케스트레이션해 절대 규칙 5(배치 멱등·관측 가능)를
+  충족시킨다.
+
+- **결정 1 — Executor: LocalExecutor**
+  - 후보: LocalExecutor, CeleryExecutor, KubernetesExecutor.
+  - LocalExecutor 선택. 로컬 단일 컨테이너(scheduler)에서 서브프로세스로 태스크를 실행한다.
+    Celery는 Redis/RabbitMQ 브로커가 필요해 복잡도가 크게 올라가고, K8s는 S9까지 보류.
+    이 프로젝트 규모(일별 1 DAG, 3 태스크)에서 LocalExecutor로 충분하다.
+
+- **결정 2 — Airflow 메타데이터 DB: TimescaleDB의 `airflow` 데이터베이스**
+  - 기존 TimescaleDB PostgreSQL 인스턴스 안에 `airflow` 데이터베이스를 추가 생성한다.
+  - 별도 PostgreSQL 컨테이너를 피해 인프라를 단순하게 유지한다.
+  - airflow-init 컨테이너가 최초 기동 시 DB가 없으면 생성하고 `airflow db migrate`를 실행한다.
+    이미 있으면 마이그레이션만 실행(멱등하다).
+
+- **결정 3 — catchup=True + max_active_runs=4**
+  - `catchup=True`: start_date 이후 아직 실행되지 않은 날짜를 자동 백필한다.
+    S4 데이터(7일치)가 있는 상태에서 Airflow를 처음 기동하면 7개 DAG run이 자동 생성된다.
+  - `max_active_runs=4`: 백필 시 4일치를 병렬 처리한다. Bronze/Silver는 날짜별로 독립적이고
+    Gold만 전체 Silver를 읽어 재집계(순서 무관)하므로 병렬 처리에 안전하다.
+
+- **결정 4 — Gold는 전체 Silver 재집계 (증분 아님)**
+  - 매 실행마다 전체 Silver 파일을 읽어 Gold를 재계산하고 덮어쓴다.
+  - 증분 집계(당일치만 더하기)는 상태 관리가 복잡하고 재처리 시 중복 위험이 있다.
+    DuckDB는 7일치 Silver도 수초 내 집계하므로 현재 규모에서 재집계 비용은 낮다.
+  - 이 방식이 Gold의 멱등성을 가장 단순하게 보장한다.
+
+- **관측 가능성:**
+  - 각 태스크 함수가 처리 행 수·소요 시간을 `log.info`로 기록한다.
+  - `ti.xcom_push(key='row_count', value=n)` 로 태스크 인스턴스 메타데이터에 저장해
+    Airflow UI에서 XCom 탭으로 조회할 수 있다.
+  - Prometheus 메트릭 연동은 S8(모니터링)에서 추가한다.
+
+- **트레이드오프:**
+  - LocalExecutor는 스케줄러와 태스크가 같은 컨테이너에서 실행돼 리소스 경쟁이 생길 수 있다.
+    태스크가 많아지면 CeleryExecutor로 전환하고 워커를 분리한다(S9에서 k8s KubernetesExecutor
+    고려).
+  - DAG 이미지에 polars/duckdb/pyarrow/boto3 의존성이 포함돼 이미지가 크다(~1.5GB 예상).
+    실제 운영에서는 분리된 Worker 이미지를 만들거나 KubernetesExecutor로 태스크별 이미지를
+    지정하는 게 낫다.
+
 ## 미결 항목 (다음 단계에서 결정 필요)
 
 - **S1 (해결됨):** 샘플링 주기 1초, Asset/Metric 구성, 이상치/결측 비율 — ADR-0004에 기록.
@@ -218,3 +263,4 @@ Docker를 못 찾으면 `Assumptions.assumeTrue(false, ...)`로 **테스트를 s
 - **S3 (해결됨):** 스트리밍 엔진(Spark), 업서트 키/정책, 청크/압축 정책 — 위 ADR-0006에 기록.
 - **S4 (해결됨):** 백필 방식, 벤치마크 규모/쿼리 — 위 ADR-0007에 기록.
 - **S5 (해결됨):** Bronze 소스, 파티셔닝, Silver 정제, Gold 집계 엔진 — 위 ADR-0008에 기록.
+- **S6 (해결됨):** Executor 선택, 메타데이터 DB, Gold 재집계 전략, 관측 가능성 — 위 ADR-0009에 기록.

@@ -6,6 +6,8 @@ name: industrial-timeseries-platform
 # S2: collector 서비스 추가 — Java/Spring Boot, Modbus를 폴링해 Kafka로 적재 (ADR-0005).
 # S3: timescaledb에 readings 하이퍼테이블 마이그레이션 마운트, streaming 서비스 추가
 #     — Spark Structured Streaming이 Kafka readings.raw를 TimescaleDB로 업서트 (ADR-0006).
+# S6: Airflow 서비스 추가 (airflow-init / airflow-webserver / airflow-scheduler)
+#     — S5 배치 파이프라인(Bronze/Silver/Gold)을 일별 스케줄로 오케스트레이션 (ADR-0009).
 
 networks:
   platform-net:
@@ -17,6 +19,51 @@ volumes:
   minio-data:
   mongodb-data:
   streaming-checkpoints:
+  airflow-logs:
+
+# ── Airflow 공통 설정 (YAML anchor) ───────────────────────────────────────────
+# airflow-init / airflow-webserver / airflow-scheduler 가 모두 같은 환경변수·
+# 볼륨·네트워크를 공유한다.
+x-airflow-common: &airflow-common
+  build:
+    context: ..
+    dockerfile: orchestration/Dockerfile
+  image: platform-airflow:latest
+  environment:
+    # Airflow 메타데이터 DB: TimescaleDB의 별도 `airflow` 데이터베이스
+    # airflow-init 컨테이너가 최초 기동 시 DB를 생성하고 마이그레이션을 실행한다.
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: >-
+      postgresql+psycopg2://${TIMESCALEDB_USER:-platform}:${TIMESCALEDB_PASSWORD:-platform}@timescaledb:5432/airflow
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__FERNET_KEY: "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+    AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+    # S5 batch 잡이 읽는 환경변수 (컨테이너 내부 서비스 이름으로 연결)
+    TIMESCALEDB_HOST: timescaledb
+    TIMESCALEDB_PORT: "5432"
+    TIMESCALEDB_DB: ${TIMESCALEDB_DB:-platform}
+    TIMESCALEDB_USER: ${TIMESCALEDB_USER:-platform}
+    TIMESCALEDB_PASSWORD: ${TIMESCALEDB_PASSWORD:-platform}
+    MINIO_HOST: minio
+    MINIO_PORT: "9000"
+    MINIO_ROOT_USER: ${MINIO_ROOT_USER:-platform}
+    MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-platform123}
+    MINIO_BUCKET: lakehouse
+    # DAG 백필 시작일 — S4 backfill 날짜와 맞춰야 한다
+    LAKEHOUSE_DAG_START_DATE: "2026-06-23"
+  volumes:
+    - ../orchestration/dags:/opt/airflow/dags:ro
+    - ../orchestration/plugins:/opt/airflow/plugins:ro
+    - airflow-logs:/opt/airflow/logs
+  depends_on:
+    timescaledb:
+      condition: service_healthy
+    minio:
+      condition: service_healthy
+  networks:
+    - platform-net
 
 services:
   timescaledb:
@@ -176,3 +223,85 @@ services:
         condition: service_healthy
     networks:
       - platform-net
+
+  # ── S6: Airflow ────────────────────────────────────────────────────────────
+  # 세 컨테이너가 같은 이미지(platform-airflow)를 공유한다:
+  #   airflow-init: DB 생성 + 마이그레이션 + 관리자 계정 생성 (일회성)
+  #   airflow-webserver: UI (localhost:8080)
+  #   airflow-scheduler: 스케줄러 + LocalExecutor (태스크 실행)
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: platform-airflow-init
+    # Python으로 airflow DB 생성(없으면) → db migrate → 관리자 계정 생성
+    command: >-
+      bash -c "
+        python -c \"
+import os, psycopg2
+conn = psycopg2.connect(
+    host='timescaledb',
+    port=5432,
+    dbname='postgres',
+    user=os.environ['TIMESCALEDB_USER'],
+    password=os.environ['TIMESCALEDB_PASSWORD'],
+)
+conn.autocommit = True
+with conn.cursor() as cur:
+    cur.execute(\\\"SELECT 1 FROM pg_database WHERE datname='airflow'\\\")
+    if not cur.fetchone():
+        cur.execute('CREATE DATABASE airflow')
+        print('airflow DB 생성됨')
+    else:
+        print('airflow DB 이미 존재')
+conn.close()
+\" &&
+        airflow db migrate &&
+        airflow users create
+          --username admin
+          --firstname Admin
+          --lastname Admin
+          --role Admin
+          --email admin@example.com
+          --password admin || true
+      "
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: platform-airflow-webserver
+    command: webserver
+    ports:
+      - "${AIRFLOW_WEBSERVER_PORT:-8080}:8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: platform-airflow-scheduler
+    command: scheduler
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "airflow", "jobs", "check", "--job-type", "SchedulerJob", "--hostname", "$${HOSTNAME}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully

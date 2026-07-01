@@ -143,7 +143,7 @@ Java 테스트(JUnit5+Testcontainers)를 각각 실행한다 — 범위와 한�
       경합)도 발견해 함께 수정. 전 과정은 `platform/docs/decisions.md` ADR-0013 참고.
 - [x] S11. 마감 — 아키텍처/데이터 흐름 문서, S4·S5 벤치마크 요약(S5는 직접 실행해 실측,
       과정에서 발견한 버그 3개 수정), GitHub Actions CI(Python/Java 분리), README 완성,
-      [`platform/docs/interview.md`](platform/docs/interview.md) 면접 대비 문서.
+      [`platform/docs/interview.md`](platform/docs/interview.md)
       `platform/docs/decisions.md` ADR-0014 참고.
 
 ## 구조
